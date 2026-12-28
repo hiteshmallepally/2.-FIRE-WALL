@@ -9,3 +9,5 @@ dist/
 *.db-shm
 coverage/
 .DS_Store
+
+__pycache__/
