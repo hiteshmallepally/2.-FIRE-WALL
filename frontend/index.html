@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tool-Call Firewall — Enterprise AI Security Console</title>
+  <style>
+    :root { --bg: #0b1020; --sidebar: #0f162b; --card: #131a2e; --border: #232d4b; --text: #e6ecff; --muted: #8b98c2; --accent: #4f7cff; --ok: #22c55e; --bad: #ef4444; --warn: #f59e0b; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; min-height: 100vh; }
+    aside { width: 230px; background: var(--sidebar); border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .brand { font-weight: 700; font-size: 16px; margin-bottom: 14px; padding: 0 8px; }
+    .nav-btn { background: transparent; color: var(--muted); border: none; text-align: left; padding: 9px 10px; border-radius: 6px; cursor: pointer; font-size: 14px; width: 100%; }
+    .nav-btn.active, .nav-btn:hover { background: var(--card); color: var(--text); }
+    main { flex: 1; padding: 24px; max-width: 1150px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; gap: 12px; flex-wrap: wrap; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 10px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .stat { font-size: 26px; font-weight: 700; }
+    .ok { color: var(--ok); } .bad { color: var(--bad); }
+    input, select, button.primary { padding: 9px 10px; margin-bottom: 8px; border-radius: 6px; border: 1px solid var(--border); background: #0d1324; color: var(--text); width: 100%; }
+    button.primary { background: var(--accent); border: none; font-weight: 600; cursor: pointer; }
+    .badge { display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+    .badge.ALLOW, .badge.SUCCEEDED { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
+    .badge.BLOCK { background: rgba(239, 68, 68, 0.15); color: var(--bad); }
+    .badge.REQUIRE_APPROVAL { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); }
+    .tab { display: none; } .tab.active { display: block; }
+    @media (max-width: 768px) { body { flex-direction: column; } aside { width: 100%; flex-direction: row; overflow-x: auto; } }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">Tool-Call Firewall</div>
+    <button class="nav-btn active" onclick="showTab('overview', this)">Overview</button>
+    <button class="nav-btn" onclick="showTab('firewall', this)">Firewall &amp; Execute</button>
+    <button class="nav-btn" onclick="showTab('agents', this)">Agents</button>
+    <button class="nav-btn" onclick="showTab('policies', this)">Policies</button>
+    <button class="nav-btn" onclick="showTab('audit', this)">Audit Explorer</button>
+  </aside>
+
+  <main>
+    <header>
+      <div>
+        <h1 style="margin:0;font-size:20px;">Zero-Trust AI Security Console</h1>
+        <div style="color:var(--muted);font-size:13px;">PDP / PEP Gateway • TOCTOU • Multi-Tenant Audit</div>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <label for="tenantSelect" style="font-size:13px;color:var(--muted);">Tenant:</label>
+        <select id="tenantSelect" style="width:auto;margin:0;" onchange="refreshAll()">
+          <option value="org-1">org-1</option>
+          <option value="default">default</option>
+        </select>
+      </div>
+    </header>
+
+    <section id="overview" class="tab active">
+      <div class="grid">
+        <div class="card"><h2>Gateway Health</h2><div id="health" class="stat">...</div></div>
+        <div class="card"><h2>Database</h2><div id="db" class="stat">...</div></div>
+        <div class="card"><h2>Evaluations</h2><div id="evals" class="stat">0</div></div>
+        <div class="card"><h2>Executions</h2><div id="execs" class="stat">0</div></div>
+      </div>
+    </section>
+
+    <section id="firewall" class="tab">
+      <div class="card">
+        <h2>Evaluate &amp; Execute Tool Call</h2>
+        <input id="agentId" value="agent-live" placeholder="Agent ID" />
+        <input id="toolName" value="echo" placeholder="Tool Name (echo, fs.delete)" />
+        <input id="argMsg" value="hello-console" placeholder="Argument msg" />
+        <button class="primary" onclick="runEval()">Evaluate &amp; Execute</button>
+        <div id="evalOut" style="margin-top:10px;font-size:13px;">Ready.</div>
+      </div>
+    </section>
+
+    <section id="agents" class="tab">
+      <div class="card">
+        <h2>Register Agent</h2>
+        <input id="newAgentId" placeholder="Agent ID (e.g. agent-2)" />
+        <input id="newAgentTools" value="echo,fs.read" placeholder="Allowed tools (comma-separated)" />
+        <button class="primary" onclick="registerAgent()">Register Agent</button>
+        <div id="agentOut" style="margin-top:8px;font-size:13px;color:var(--muted);"></div>
+      </div>
+    </section>
+
+    <section id="policies" class="tab">
+      <div class="card">
+        <h2>Create Policy Rule</h2>
+        <input id="polName" placeholder="Policy Name" />
+        <input id="polPattern" value="fs.delete" placeholder="Tool Pattern" />
+        <select id="polEffect"><option value="BLOCK">BLOCK</option><option value="REQUIRE_APPROVAL">REQUIRE_APPROVAL</option><option value="ALLOW">ALLOW</option></select>
+        <button class="primary" onclick="createPolicy()">Save Policy</button>
+      </div>
+      <div class="card"><h2>Active Tenant Policies</h2><div id="polList">Loading...</div></div>
+    </section>
+
+    <section id="audit" class="tab">
+      <div class="card"><h2>Audit Trail</h2><div id="auditOut">Loading...</div></div>
+    </section>
+  </main>
+
+  <script>
+    function tenant() { return document.getElementById('tenantSelect').value; }
+    function showTab(id, btn) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      document.querySelectorAll('.nav-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
+    }
+
+    async function refreshHealth() {
+      const d = await fetch('/health').then(r => r.json());
+      document.getElementById('health').textContent = d.status.toUpperCase();
+      document.getElementById('health').className = 'stat ok';
+      document.getElementById('db').textContent = (d.database || 'unknown').toUpperCase();
+      document.getElementById('db').className = 'stat ' + (d.database === 'connected' ? 'ok' : 'bad');
+      document.getElementById('evals').textContent = d.metrics?.['firewall.evaluate'] ?? 0;
+      document.getElementById('execs').textContent = d.metrics?.['firewall.execute'] ?? 0;
+    }
+
+    async function runEval() {
+      const req = {
+        requestId: crypto.randomUUID(), tenantId: tenant(),
+        agentId: document.getElementById('agentId').value,
+        userId: 'console-user',
+        toolName: document.getElementById('toolName').value,
+        arguments: { msg: document.getElementById('argMsg').value },
+        policyVersion: 1, correlationId: crypto.randomUUID()
+      };
+      const ev = await fetch('/v1/firewall/evaluate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(req) }).then(r => r.json());
+      let execHtml = '';
+      if (ev.effect === 'ALLOW' && ev.capabilityToken) {
+        const ex = await fetch('/v1/firewall/execute', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request: req, capabilityToken: ev.capabilityToken }) }).then(r => r.json());
+        execHtml = `<div style="margin-top:6px;">Execution: <span class="badge ${ex.state}">${ex.state}</span></div>`;
+      }
+      document.getElementById('evalOut').innerHTML = `<span class="badge ${ev.effect}">${ev.effect}</span> Risk: ${ev.riskLevel} (${ev.riskScore}/100) — ${(ev.reasons || []).join('; ')}${execHtml}`;
+      refreshAll();
+    }
+
+    async function registerAgent() {
+      const agentId = document.getElementById('newAgentId').value.trim();
+      const allowedTools = document.getElementById('newAgentTools').value.split(',').map(s => s.trim()).filter(Boolean);
+      const res = await fetch('/v1/agents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId, tenantId: tenant(), allowedTools }) }).then(r => r.json());
+      document.getElementById('agentOut').textContent = `Registered ${res.agentId} for ${res.tenantId}`;
+    }
+
+    async function createPolicy() {
+      const name = document.getElementById('polName').value.trim() || 'Unnamed Rule';
+      const toolPattern = document.getElementById('polPattern').value.trim();
+      const effect = document.getElementById('polEffect').value;
+      await fetch('/v1/policies', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenantId: tenant(), name, toolPattern, effect, riskScore: 80, priority: 100 }) });
+      loadPolicies();
+    }
+
+    async function loadPolicies() {
+      const d = await fetch('/v1/policies?tenantId=' + encodeURIComponent(tenant())).then(r => r.json());
+      const rows = (d.policies || []).map(p => `<tr><td>${p.name}</td><td><code>${p.toolPattern}</code></td><td><span class="badge ${p.effect}">${p.effect}</span></td><td>${p.priority}</td></tr>`).join('');
+      document.getElementById('polList').innerHTML = rows ? `<table><thead><tr><th>Name</th><th>Pattern</th><th>Effect</th><th>Priority</th></tr></thead><tbody>${rows}</tbody></table>` : 'No policies for this tenant.';
+    }
+
+    async function loadAudit() {
+      const d = await fetch('/v1/audit?tenantId=' + encodeURIComponent(tenant())).then(r => r.json());
+      const rows = (d.logs || []).slice(0, 10).map(l => `<tr><td>${l.actor_id}</td><td><code>${l.resource}</code></td><td><span class="badge ${l.outcome}">${l.outcome}</span></td><td>${new Date(l.timestamp).toLocaleTimeString()}</td></tr>`).join('');
+      document.getElementById('auditOut').innerHTML = rows ? `<table><thead><tr><th>Agent</th><th>Tool</th><th>Outcome</th><th>Time</th></tr></thead><tbody>${rows}</tbody></table>` : 'No audit logs.';
+    }
+
+    function refreshAll() { refreshHealth(); loadPolicies(); loadAudit(); }
+    refreshAll();
+  </script>
+</body>
+</html>

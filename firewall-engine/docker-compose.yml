@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tcf_user
+      POSTGRES_PASSWORD: tcf_dev_password
+      POSTGRES_DB: tcf_db
+    ports:
+      - "5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tcf_user:tcf_dev_password@postgres:5432/tcf_db
+      REDIS_URL: redis://redis:6379/0
+      JWT_ISSUER: firewall-engine
+      JWT_AUDIENCE: firewall-api
+    depends_on:
+      - postgres
+      - redis

@@ -1,0 +1,23 @@
+{
+  "name": "tool-call-firewall",
+  "version": "1.0.0",
+  "description": "Zero-Trust AI Agent Tool-Call Firewall (PDP/PEP, TOCTOU, Secrets, Governance, Audit)",
+  "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "main": "src/api/server.ts",
+  "bin": {
+    "tcf": "src/cli/tcf.ts"
+  },
+  "scripts": {
+    "start": "node src/api/server.ts",
+    "test": "node --test tests/**/*.test.ts",
+    "test:security": "node --test tests/security/*.test.ts",
+    "test:unit": "node --test tests/unit/*.test.ts",
+    "test:integration": "node --test tests/integration/*.test.ts",
+    "cli": "node src/cli/tcf.ts"
+  },
+  "keywords": ["ai-security", "firewall", "zero-trust", "pdp", "pep", "mcp"],
+  "license": "MIT"
+}
