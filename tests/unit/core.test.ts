@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+﻿import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { CapabilityManager } from '../../src/core/capability.ts';
 import { PolicyDecisionPoint, type AgentContext } from '../../src/core/pdp.ts';
@@ -47,21 +47,81 @@ describe('Tool-Call Firewall Core Unit Tests', () => {
     assert.deepEqual(exec.result, { ok: true, msg: 'hello' });
   });
 
-  it('Auth supports registration, MFA, login, and refresh token rotation', () => {
-    const auth = new AuthService();
-    const { userId, verificationToken } = auth.register('sec@example.com', 'StrongPass!123', 'tenant-a');
-    assert.equal(auth.verifyEmail('sec@example.com', verificationToken), true);
+  it('blocks idempotency key reuse with different arguments', async () => {
+    const caps = new CapabilityManager('idempotency-test-secret');
+    const pdp = new PolicyDecisionPoint(caps);
+    const pep = new PolicyEnforcementPoint(caps);
 
-    const mfa = auth.enableMfa(userId);
+    let executionCount = 0;
+
+    pep.registerTool('echo', async (args) => {
+      executionCount++;
+      return { msg: args.msg };
+    });
+
+    const agent: AgentContext = {
+      agentId: 'agent-idem',
+      tenantId: 'tenant-idem',
+      status: 'active',
+      allowedTools: ['echo'],
+      policyVersion: 1,
+    };
+
+    const request = {
+      requestId: 'idem-req-1',
+      idempotencyKey: 'payment-operation-001',
+      tenantId: 'tenant-idem',
+      agentId: 'agent-idem',
+      userId: 'user-idem',
+      toolName: 'echo',
+      arguments: { msg: 'original' },
+      policyVersion: 1,
+      correlationId: 'idem-corr-1',
+      timestamp: new Date().toISOString(),
+    };
+
+    const decision = pdp.evaluate(request, agent, []);
+    assert.equal(decision.effect, 'ALLOW');
+    assert.ok(decision.capabilityToken);
+
+    const first = await pep.execute(
+      request,
+      decision.capabilityToken!,
+      () => agent
+    );
+
+    assert.equal(first.state, 'SUCCEEDED');
+    assert.equal(executionCount, 1);
+
+    const modifiedRequest = {
+      ...request,
+      requestId: 'idem-req-2',
+      arguments: { msg: 'modified' },
+    };
+
+    await assert.rejects(
+      pep.execute(modifiedRequest, 'unused-token', () => agent),
+      /Idempotency key reused with different execution request/
+    );
+
+    assert.equal(executionCount, 1);
+  });
+
+  it('Auth supports registration, MFA, login, and refresh token rotation', async () => {
+    const auth = new AuthService();
+    const { userId, verificationToken } = await auth.register('sec@example.com', 'StrongPass!123', 'tenant-a');
+    assert.equal(await auth.verifyEmail('sec@example.com', verificationToken), true);
+
+    const mfa = await auth.enableMfa(userId);
     const code = generateTotpCode(mfa.secret);
-    const session = auth.login('sec@example.com', 'StrongPass!123', '10.0.0.1', code);
+    const session = await auth.login('sec@example.com', 'StrongPass!123', '10.0.0.1', code);
     assert.ok(session.refreshToken);
 
-    const rotated = auth.rotateRefreshToken(session.sessionId, session.refreshToken);
+    const rotated = await auth.rotateRefreshToken(session.sessionId, session.refreshToken);
     assert.notEqual(rotated.refreshToken, session.refreshToken);
 
     // Reusing old refresh token must fail and revoke session
-    assert.throws(() => auth.rotateRefreshToken(session.sessionId, session.refreshToken));
+    await assert.rejects(() => auth.rotateRefreshToken(session.sessionId, session.refreshToken));
   });
 
   it('SecretsManager envelope-encrypts, masks, rotates, and revokes secrets', () => {

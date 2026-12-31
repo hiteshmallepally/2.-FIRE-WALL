@@ -1,5 +1,8 @@
+
 import crypto from 'node:crypto';
 import {
+  decryptTotpSecret,
+  encryptTotpSecret,
   generateOpaqueToken,
   generateTotpSecret,
   hashPassword,
@@ -7,62 +10,35 @@ import {
   verifyPassword,
   verifyTotpCode,
 } from './crypto.ts';
-
-export interface UserRecord {
-  id: string;
-  tenantId: string;
-  email: string;
-  passwordHash: string;
-  role: 'owner' | 'admin' | 'analyst' | 'developer';
-  emailVerified: boolean;
-  verificationTokenHash?: string;
-  resetTokenHash?: string;
-  resetTokenExp?: number;
-  mfaEnabled: boolean;
-  totpSecret?: string;
-  recoveryCodeHashes: string[];
-  failedAttempts: number;
-  lockedUntil?: number;
-  createdAt: string;
-}
-
-export interface SessionRecord {
-  sessionId: string;
-  userId: string;
-  tenantId: string;
-  refreshTokenHash: string;
-  revoked: boolean;
-  expiresAt: number;
-  createdAt: string;
-}
-
-export interface ApiKeyRecord {
-  id: string;
-  tenantId: string;
-  name: string;
-  keyHash: string;
-  scopes: string[];
-  expiresAt: number;
-  revoked: boolean;
-  createdAt: string;
-}
+import type { AuthRepository, ApiKeyRecord, UserRecord } from './repository.ts';
+import { InMemoryAuthRepository } from './in_memory_repository.ts';
 
 export class AuthService {
-  private readonly users = new Map<string, UserRecord>();
-  private readonly usersByEmail = new Map<string, string>();
-  private readonly sessions = new Map<string, SessionRecord>();
-  private readonly accessTokens = new Map<string, { sessionId: string; userId: string; tenantId: string; role: string }>();
-  private readonly apiKeys = new Map<string, ApiKeyRecord>();
-  private readonly loginAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
+  private readonly repo: AuthRepository;
+  private readonly clock: () => number;
+  private readonly loginRateLimit = 20;
+  private readonly loginRateWindowMs = 60_000;
 
-  register(
+  constructor(
+    repo?: AuthRepository,
+    clock: () => number = Date.now
+  ) {
+    if (!repo && process.env.NODE_ENV === 'production') {
+      throw new Error('PostgresAuthRepository must be injected in production');
+    }
+    this.repo = repo ?? new InMemoryAuthRepository();
+    this.clock = clock;
+  }
+
+  async register(
     email: string,
     password: string,
     tenantId: string,
     role: UserRecord['role'] = 'owner'
-  ): { userId: string; verificationToken: string } {
+  ): Promise<{ userId: string; verificationToken: string }> {
     const normEmail = email.trim().toLowerCase();
-    if (this.usersByEmail.has(normEmail)) {
+    const existing = await this.repo.findUserByEmail(normEmail);
+    if (existing) {
       throw new Error('Email already registered');
     }
     const verificationToken = generateOpaqueToken(24);
@@ -80,41 +56,60 @@ export class AuthService {
       failedAttempts: 0,
       createdAt: new Date().toISOString(),
     };
-    this.users.set(userId, user);
-    this.usersByEmail.set(normEmail, userId);
+    await this.repo.createTenantAndUser(tenantId, user);
     return { userId, verificationToken };
   }
 
-  verifyEmail(email: string, token: string): boolean {
-    const userId = this.usersByEmail.get(email.trim().toLowerCase());
-    if (!userId) return false;
-    const user = this.users.get(userId)!;
-    if (!user.verificationTokenHash || user.verificationTokenHash !== hashToken(token)) {
+  async verifyEmail(email: string, token: string): Promise<boolean> {
+    const user = await this.repo.findUserByEmail(email.trim().toLowerCase());
+    if (!user || !user.verificationTokenHash || user.verificationTokenHash !== hashToken(token)) {
       return false;
     }
     user.emailVerified = true;
     user.verificationTokenHash = undefined;
+    await this.repo.updateUser(user);
     return true;
   }
 
-  login(
+
+  async login(
     email: string,
     password: string,
     ip = '127.0.0.1',
     totpCode?: string
-  ): { sessionId: string; accessToken: string; refreshToken: string; userId: string; tenantId: string; role: string } {
-    const now = Date.now();
-    const ipState = this.loginAttemptsByIp.get(ip);
-    if (ipState && ipState.resetAt > now && ipState.count >= 20) {
-      throw new Error('Rate limit exceeded for login');
+  ): Promise<{
+    sessionId: string;
+    accessToken: string;
+    refreshToken: string;
+    userId: string;
+    tenantId: string;
+    role: string;
+  }> {
+    const now = this.clock();
+
+    // Atomically count every login request from this IP.
+    const allowed = await this.repo.consumeLoginAttempt(
+      ip,
+      now,
+      this.loginRateLimit,
+      this.loginRateWindowMs
+    );
+
+    if (!allowed) {
+      throw new Error('Rate limit exceeded');
     }
 
-    const userId = this.usersByEmail.get(email.trim().toLowerCase());
-    if (!userId) {
-      this.recordIpAttempt(ip, now);
+    const user = await this.repo.findUserByEmail(
+      email.trim().toLowerCase()
+    );
+
+    if (!user) {
       throw new Error('Invalid credentials');
     }
-    const user = this.users.get(userId)!;
+
+    if (!user.emailVerified) {
+      throw new Error('Invalid credentials or unverified account');
+    }
 
     if (user.lockedUntil && user.lockedUntil > now) {
       throw new Error('Account temporarily locked due to failed login attempts');
@@ -122,39 +117,44 @@ export class AuthService {
 
     if (!verifyPassword(password, user.passwordHash)) {
       user.failedAttempts += 1;
+
       if (user.failedAttempts >= 5) {
         user.lockedUntil = now + 15 * 60 * 1000;
       }
-      this.recordIpAttempt(ip, now);
+
+      await this.repo.updateUser(user);
+
       throw new Error('Invalid credentials');
     }
 
     if (user.mfaEnabled) {
-      if (!totpCode || !user.totpSecret || !verifyTotpCode(user.totpSecret, totpCode)) {
+      if (
+        !totpCode ||
+        !user.totpSecret ||
+        !verifyTotpCode(decryptTotpSecret(user.totpSecret), totpCode)
+      ) {
         throw new Error('Valid MFA code required');
       }
     }
 
     user.failedAttempts = 0;
     user.lockedUntil = undefined;
+    await this.repo.updateUser(user);
 
     const refreshToken = generateOpaqueToken(32);
     const accessToken = generateOpaqueToken(32);
     const sessionId = crypto.randomUUID();
-    this.sessions.set(sessionId, {
-      sessionId,
-      userId: user.id,
-      tenantId: user.tenantId,
-      refreshTokenHash: hashToken(refreshToken),
-      revoked: false,
-      expiresAt: now + 7 * 24 * 60 * 60 * 1000,
-      createdAt: new Date().toISOString(),
-    });
-    this.accessTokens.set(hashToken(accessToken), {
+
+    await this.repo.createSession({
       sessionId,
       userId: user.id,
       tenantId: user.tenantId,
       role: user.role,
+      refreshTokenHash: hashToken(refreshToken),
+      accessTokenHash: hashToken(accessToken),
+      revoked: false,
+      expiresAt: now + 7 * 24 * 60 * 60 * 1000,
+      createdAt: new Date().toISOString(),
     });
 
     return {
@@ -167,65 +167,92 @@ export class AuthService {
     };
   }
 
-  private recordIpAttempt(ip: string, now: number): void {
-    const cur = this.loginAttemptsByIp.get(ip);
-    if (!cur || cur.resetAt <= now) {
-      this.loginAttemptsByIp.set(ip, { count: 1, resetAt: now + 60_000 });
-    } else {
-      cur.count += 1;
-    }
-  }
 
-  rotateRefreshToken(sessionId: string, refreshToken: string): { refreshToken: string; accessToken: string } {
-    const session = this.sessions.get(sessionId);
-    if (!session || session.revoked || session.expiresAt < Date.now()) {
-      throw new Error('Session invalid or expired');
-    }
-    if (session.refreshTokenHash !== hashToken(refreshToken)) {
-      session.revoked = true; // Replay detected: revoke entire session
-      throw new Error('Refresh token reuse detected; session revoked');
-    }
+  async rotateRefreshToken(sessionId: string, refreshToken: string): Promise<{ refreshToken: string; accessToken: string }> {
     const newRefresh = generateOpaqueToken(32);
     const newAccess = generateOpaqueToken(32);
-    session.refreshTokenHash = hashToken(newRefresh);
-    const user = this.users.get(session.userId);
-    this.accessTokens.set(hashToken(newAccess), {
-      sessionId: session.sessionId,
-      userId: session.userId,
-      tenantId: session.tenantId,
-      role: user?.role ?? 'owner',
-    });
+
+    const outcome = await this.repo.rotateRefreshTokenAtomic(
+      sessionId,
+      hashToken(refreshToken),
+      hashToken(newRefresh),
+      hashToken(newAccess)
+    );
+
+    if (outcome === 'INVALID') throw new Error('Session invalid or expired');
+    if (outcome === 'REPLAY_REVOKED') throw new Error('Refresh token reuse detected; session revoked');
+
     return { refreshToken: newRefresh, accessToken: newAccess };
   }
 
-  verifyAccessToken(token: string): { userId: string; tenantId: string; role: string } | null {
-    const entry = this.accessTokens.get(hashToken(token));
-    if (!entry) return null;
-    const session = this.sessions.get(entry.sessionId);
+  async verifyAccessToken(token: string): Promise<{ userId: string; tenantId: string; role: string } | null> {
+    const session = await this.repo.findSessionByAccessTokenHash(hashToken(token));
     if (!session || session.revoked || session.expiresAt < Date.now()) return null;
-    return { userId: entry.userId, tenantId: entry.tenantId, role: entry.role };
+    return { userId: session.userId, tenantId: session.tenantId, role: session.role };
   }
 
-  revokeSession(sessionId: string): void {
-    const session = this.sessions.get(sessionId);
-    if (session) session.revoked = true;
+  async revokeSession(sessionId: string): Promise<void> {
+    await this.repo.revokeSession(sessionId);
   }
 
-  enableMfa(userId: string): { secret: string; recoveryCodes: string[] } {
-    const user = this.users.get(userId);
+  async beginMfaEnrollment(userId: string): Promise<{ secret: string; recoveryCodes: string[] }> {
+    const user = await this.repo.findUserById(userId);
     if (!user) throw new Error('User not found');
+
     const secret = generateTotpSecret();
     const recoveryCodes = Array.from({ length: 6 }, () => generateOpaqueToken(6));
-    user.totpSecret = secret;
-    user.mfaEnabled = true;
+
+    user.totpSecret = encryptTotpSecret(secret);
+    user.mfaEnabled = false;
     user.recoveryCodeHashes = recoveryCodes.map(hashToken);
+
+    await this.repo.updateUser(user);
     return { secret, recoveryCodes };
   }
 
-  createApiKey(tenantId: string, name: string, scopes: string[], ttlDays = 90): { id: string; rawKey: string } {
+  async confirmMfaEnrollment(userId: string, code: string): Promise<boolean> {
+    const user = await this.repo.findUserById(userId);
+    if (!user || !user.totpSecret) return false;
+    if (!verifyTotpCode(decryptTotpSecret(user.totpSecret), code)) return false;
+
+    user.mfaEnabled = true;
+    await this.repo.updateUser(user);
+    return true;
+  }
+
+  async consumeRecoveryCode(userId: string, code: string): Promise<boolean> {
+    const user = await this.repo.findUserById(userId);
+    if (!user) return false;
+
+    const h = hashToken(code);
+    const idx = user.recoveryCodeHashes.indexOf(h);
+    if (idx === -1) return false;
+
+    user.recoveryCodeHashes.splice(idx, 1);
+    await this.repo.updateUser(user);
+    return true;
+  }
+
+  async enableMfa(userId: string): Promise<{ secret: string; recoveryCodes: string[] }> {
+    const user = await this.repo.findUserById(userId);
+    if (!user) throw new Error('User not found');
+
+    const secret = generateTotpSecret();
+    const recoveryCodes = Array.from({ length: 6 }, () => generateOpaqueToken(6));
+
+    user.totpSecret = encryptTotpSecret(secret);
+    user.mfaEnabled = true;
+    user.recoveryCodeHashes = recoveryCodes.map(hashToken);
+
+    await this.repo.updateUser(user);
+    return { secret, recoveryCodes };
+  }
+
+  async createApiKey(tenantId: string, name: string, scopes: string[], ttlDays = 90): Promise<{ id: string; rawKey: string }> {
     const rawKey = `tcf_${generateOpaqueToken(24)}`;
     const id = crypto.randomUUID();
-    this.apiKeys.set(id, {
+
+    await this.repo.createApiKey({
       id,
       tenantId,
       name,
@@ -235,23 +262,17 @@ export class AuthService {
       revoked: false,
       createdAt: new Date().toISOString(),
     });
+
     return { id, rawKey };
   }
 
-  verifyApiKey(rawKey: string): ApiKeyRecord | null {
-    const h = hashToken(rawKey);
-    for (const key of this.apiKeys.values()) {
-      if (key.keyHash === h && !key.revoked && key.expiresAt > Date.now()) {
-        return key;
-      }
-    }
-    return null;
+  async verifyApiKey(rawKey: string): Promise<ApiKeyRecord | null> {
+    const key = await this.repo.findApiKeyByHash(hashToken(rawKey));
+    if (!key || key.revoked || key.expiresAt <= Date.now()) return null;
+    return key;
   }
 
-  revokeApiKey(tenantId: string, keyId: string): void {
-    const key = this.apiKeys.get(keyId);
-    if (key && key.tenantId === tenantId) {
-      key.revoked = true;
-    }
+  async revokeApiKey(tenantId: string, keyId: string): Promise<void> {
+    await this.repo.revokeApiKey(tenantId, keyId);
   }
 }

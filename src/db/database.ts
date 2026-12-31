@@ -1,5 +1,90 @@
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
+import { createPgPool, PostgresFirewallRepository, runMigrations } from './postgres.ts';
+
+export interface FirewallStore {
+  upsertAgent(agent: {
+    agentId: string;
+    tenantId: string;
+    status: string;
+    allowedTools: string[];
+    policyVersion: number;
+  }): Promise<void> | void;
+  getAgent(
+    agentId: string,
+    tenantId?: string
+  ): Promise<{
+    agentId: string;
+    tenantId: string;
+    status: 'active' | 'suspended' | 'revoked';
+    allowedTools: string[];
+    policyVersion: number;
+  } | undefined> | {
+    agentId: string;
+    tenantId: string;
+    status: 'active' | 'suspended' | 'revoked';
+    allowedTools: string[];
+    policyVersion: number;
+  } | undefined;
+  insertAuditLog(entry: {
+    auditId: string;
+    tenantId: string;
+    correlationId: string;
+    actorId: string;
+    action: string;
+    resource: string;
+    outcome: string;
+    details: Record<string, unknown>;
+    timestamp: string;
+  }): Promise<void> | void;
+  listAuditLogs(tenantId: string, limit?: number): Promise<Array<Record<string, unknown>>> | Array<Record<string, unknown>>;
+  upsertPolicyRule(rule: {
+    id: string;
+    tenantId: string;
+    name: string;
+    effect: 'ALLOW' | 'BLOCK' | 'REQUIRE_APPROVAL';
+    toolPattern: string;
+    riskScore: number;
+    priority: number;
+    enabled: boolean;
+    version: number;
+  }): Promise<void> | void;
+  listPolicyRules(tenantId: string): Promise<Array<{
+    id: string;
+    tenantId: string;
+    name: string;
+    effect: 'ALLOW' | 'BLOCK' | 'REQUIRE_APPROVAL';
+    toolPattern: string;
+    riskScore: number;
+    priority: number;
+    enabled: boolean;
+    version: number;
+  }>> | Array<{
+    id: string;
+    tenantId: string;
+    name: string;
+    effect: 'ALLOW' | 'BLOCK' | 'REQUIRE_APPROVAL';
+    toolPattern: string;
+    riskScore: number;
+    priority: number;
+    enabled: boolean;
+    version: number;
+  }>;
+  healthCheck(): Promise<boolean> | boolean;
+  close?(): Promise<void>;
+}
+
+export async function createFirewallStore(): Promise<FirewallStore> {
+  if (process.env.DATABASE_URL) {
+    const pool = createPgPool(process.env.DATABASE_URL);
+    await runMigrations(pool);
+    return new PostgresFirewallRepository(pool);
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('DATABASE_URL must be configured in production (SQLite fallback disabled)');
+  }
+  return new FirewallDatabase();
+}
 
 export class FirewallDatabase {
   readonly db: DatabaseSync;

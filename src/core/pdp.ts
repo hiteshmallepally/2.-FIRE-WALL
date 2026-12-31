@@ -46,6 +46,12 @@ export class PolicyDecisionPoint {
   constructor(capabilities: CapabilityManager) {
     this.capabilities = capabilities;
   }
+  isToolAllowed(agent: AgentContext, toolName: string): boolean {
+    return (
+      agent.allowedTools.includes('*') ||
+      agent.allowedTools.some((pattern) => matchesPattern(toolName, pattern))
+    );
+  }
 
   evaluate(
     request: ToolCallRequest,
@@ -87,10 +93,7 @@ export class PolicyDecisionPoint {
         evaluatedAt: new Date().toISOString(),
       };
     }
-
-    const toolAllowed =
-      agent.allowedTools.includes('*') ||
-      agent.allowedTools.some((p) => matchesPattern(request.toolName, p));
+    const toolAllowed = this.isToolAllowed(agent, request.toolName);
     if (!toolAllowed) {
       effect = 'BLOCK';
       riskScore = Math.max(riskScore, 85);

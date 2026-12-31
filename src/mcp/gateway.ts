@@ -28,16 +28,21 @@ export class McpFirewallGateway {
     rpc: McpJsonRpcRequest,
     context: { tenantId: string; agent: AgentContext; userId: string; rules: PolicyRule[]; allowedWorkspaceRoot?: string }
   ): Promise<Record<string, unknown>> {
-    if (rpc.method === 'tools/list') {
-      return {
-        jsonrpc: '2.0',
-        id: rpc.id,
-        result: {
-          tools: context.agent.allowedTools.map((name) => ({ name })),
-        },
-      };
-    }
+   if (rpc.method === 'tools/list') {
+  const registeredTools = this.pep.getRegisteredToolNames();
 
+  const availableTools = registeredTools
+    .filter((name) => this.pdp.isToolAllowed(context.agent, name))
+    .map((name) => ({ name }));
+
+  return {
+    jsonrpc: '2.0',
+    id: rpc.id,
+    result: {
+      tools: availableTools,
+    },
+  };
+}
     if (rpc.method === 'tools/call' && rpc.params) {
       const toolReq = {
         requestId: crypto.randomUUID(),

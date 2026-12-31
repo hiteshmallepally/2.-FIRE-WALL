@@ -39,22 +39,24 @@ describe('P0 Security Remediation Regression Tests', () => {
     const base = `http://127.0.0.1:${port}`;
 
     try {
-      await fetch(`${base}/v1/auth/register`, {
+      const regA = await fetch(`${base}/v1/auth/register`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: 'a@example.com', password: 'StrongPassword!123' }),
-      });
+      }).then((r) => r.json());
+      await app.auth.verifyEmail('a@example.com', regA.verificationToken);
       const loginA = await fetch(`${base}/v1/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: 'a@example.com', password: 'StrongPassword!123' }),
       }).then((r) => r.json());
 
-      await fetch(`${base}/v1/auth/register`, {
+      const regB = await fetch(`${base}/v1/auth/register`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ email: 'b@example.com', password: 'StrongPassword!123' }),
-      });
+      }).then((r) => r.json());
+      await app.auth.verifyEmail('b@example.com', regB.verificationToken);
       const loginB = await fetch(`${base}/v1/auth/login`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
