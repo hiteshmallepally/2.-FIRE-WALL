@@ -22,7 +22,8 @@ import type {
 
 import { AuthService } from '../auth/service.ts';
 import { SecretsManager } from '../secrets/manager.ts';
-import { GovernanceService } from '../governance/service.ts';
+import { GovernanceService, type ToolCallQuotaService } from '../governance/service.ts';
+import { PostgresGovernanceQuotaService } from '../governance/postgres_quota_service.ts';
 import { IncidentService } from '../incidents/service.ts';
 import { WebhookService } from '../webhooks/service.ts';
 
@@ -139,6 +140,7 @@ export class ToolCallFirewallApp {
 
   readonly secrets = new SecretsManager();
   readonly governance = new GovernanceService();
+  private readonly quotaService: ToolCallQuotaService;
   readonly incidents = new IncidentService();
   readonly webhooks = new WebhookService();
 
@@ -152,12 +154,14 @@ export class ToolCallFirewallApp {
     db?: FirewallStore;
     auth?: AuthService;
     containerExecutor?: ContainerExecutor;
+    quotaService?: ToolCallQuotaService;
   }) {
     if (deps?.db) {
       this._db = deps.db;
     }
 
     this.auth = deps?.auth ?? new AuthService();
+    this.quotaService = deps?.quotaService ?? this.governance;
 
     this.pep = new PolicyEnforcementPoint(
       this.capabilities,
@@ -532,7 +536,7 @@ export class ToolCallFirewallApp {
             userId: principal.userId,
           };
 
-          const quota = this.governance.consumeToolCallQuota(
+          const quota = await this.quotaService.consumeToolCallQuota(
             principal.tenantId
           );
 
@@ -833,10 +837,16 @@ if (
             )
           : new AuthService();
 
+      const quotaService =
+        store instanceof PostgresFirewallRepository
+          ? new PostgresGovernanceQuotaService(store.pool)
+          : undefined;
+
       const app = new ToolCallFirewallApp({
         db: store,
         auth,
         containerExecutor,
+        quotaService,
       });
 
       const server = app.createHttpServer().listen(

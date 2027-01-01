@@ -10,6 +10,18 @@ export interface PlanLimits {
   auditRetentionDays: number;
 }
 
+
+export interface ToolCallQuotaResult {
+  allowed: boolean;
+  used: number;
+  limit: number;
+}
+
+export interface ToolCallQuotaService {
+  consumeToolCallQuota(
+    tenantId: string
+  ): ToolCallQuotaResult | Promise<ToolCallQuotaResult>;
+}
 export const PLAN_CATALOG: Record<PlanTier, PlanLimits> = {
   free: { monthlyToolCalls: 1_000, maxAgents: 3, maxConcurrentExecutions: 2, auditRetentionDays: 7 },
   pro: { monthlyToolCalls: 50_000, maxAgents: 25, maxConcurrentExecutions: 20, auditRetentionDays: 90 },

@@ -1,6 +1,4 @@
-
 import crypto from 'node:crypto';
-
 import {
   DockerProcessRunner,
   DockerProcessError,
@@ -17,16 +15,9 @@ import type {
 } from './types.ts';
 
 export class ContainerExecutorError extends Error {
-  public readonly code:
-    | 'INVALID_CONFIG'
-    | 'INVALID_IMAGE'
-    | 'DIGEST_MISMATCH'
-    | 'INPUT_TOO_LARGE'
-    | 'EXECUTION_FAILED';
-
   constructor(
     message: string,
-    code:
+    public readonly code:
       | 'INVALID_CONFIG'
       | 'INVALID_IMAGE'
       | 'DIGEST_MISMATCH'
@@ -35,7 +26,6 @@ export class ContainerExecutorError extends Error {
   ) {
     super(message);
     this.name = 'ContainerExecutorError';
-    this.code = code;
   }
 }
 
@@ -47,7 +37,6 @@ export class DockerContainerExecutor implements ContainerExecutor {
   ) {
     this.runner = runner;
   }
-
   private validateConfig(config: ContainerToolConfig): void {
     if (
       !config ||
@@ -81,27 +70,10 @@ export class DockerContainerExecutor implements ContainerExecutor {
 
     const imageDigest = config.image.split('@').at(-1);
 
-    if (
-      imageDigest?.toLowerCase() !==
-      config.expectedDigest.toLowerCase()
-    ) {
+    if (imageDigest?.toLowerCase() !== config.expectedDigest.toLowerCase()) {
       throw new ContainerExecutorError(
         'Image digest does not match expected digest',
         'DIGEST_MISMATCH'
-      );
-    }
-
-    const imageRepository = config.image.split('@')[0];
-
-    if (
-      !imageRepository ||
-      imageRepository.startsWith('/') ||
-      imageRepository.endsWith('/') ||
-      imageRepository.includes('//')
-    ) {
-      throw new ContainerExecutorError(
-        'Invalid container image repository',
-        'INVALID_IMAGE'
       );
     }
 
@@ -134,9 +106,7 @@ export class DockerContainerExecutor implements ContainerExecutor {
     image: string,
     expectedDigest: string
   ): Promise<void> {
-    let result: Awaited<
-      ReturnType<DockerProcessRunnerLike['run']>
-    >;
+    let result: Awaited<ReturnType<DockerProcessRunnerLike['run']>>;
 
     try {
       result = await this.runner.run(
@@ -171,31 +141,13 @@ export class DockerContainerExecutor implements ContainerExecutor {
       );
     }
 
-    const expectedRepository = image.split('@')[0];
-
     if (
       !Array.isArray(repoDigests) ||
-      !repoDigests.some((digest) => {
-        if (typeof digest !== 'string') {
-          return false;
-        }
-
-        const separator = digest.lastIndexOf('@');
-
-        if (separator <= 0) {
-          return false;
-        }
-
-        const repository = digest.slice(0, separator);
-        const actualDigest = digest.slice(separator + 1);
-
-        return (
-          repository.toLowerCase() ===
-            expectedRepository.toLowerCase() &&
-          actualDigest.toLowerCase() ===
-            expectedDigest.toLowerCase()
-        );
-      })
+      !repoDigests.some(
+        (digest) =>
+          typeof digest === 'string' &&
+          digest.endsWith(`@${expectedDigest}`)
+      )
     ) {
       throw new ContainerExecutorError(
         'Docker image repository digest verification failed',
@@ -232,10 +184,7 @@ export class DockerContainerExecutor implements ContainerExecutor {
       );
     }
 
-    const inputBytes = Buffer.byteLength(
-      serializedInput,
-      'utf8'
-    );
+    const inputBytes = Buffer.byteLength(serializedInput, 'utf8');
 
     if (inputBytes > config.maxInputBytes) {
       throw new ContainerExecutorError(
@@ -249,12 +198,11 @@ export class DockerContainerExecutor implements ContainerExecutor {
       config.expectedDigest
     );
 
-    const containerName =
-      `firewall-tool-${crypto.randomUUID()}`;
+    const containerName = `firewall-tool-${crypto.randomUUID()}`;
 
     const args = [
       'run',
-
+      '--rm',
       '--name',
       containerName,
 
